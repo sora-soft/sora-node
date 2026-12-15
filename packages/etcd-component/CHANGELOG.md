@@ -1,5 +1,12 @@
 # @sora-soft/etcd-component
 
+## 2.2.5
+
+### Patch Changes
+
+- Updated dependencies [0c933e0]
+  - @sora-soft/framework@2.3.0
+
 ## 2.2.4
 
 ### Patch Changes

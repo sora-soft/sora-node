@@ -1,5 +1,12 @@
 # @sora-soft/ram-discovery
 
+## 2.2.3
+
+### Patch Changes
+
+- Updated dependencies [0c933e0]
+  - @sora-soft/framework@2.3.0
+
 ## 2.2.2
 
 ### Patch Changes

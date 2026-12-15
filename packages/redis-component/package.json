@@ -1,6 +1,6 @@
 {
   "name": "@sora-soft/redis-component",
-  "version": "2.2.2",
+  "version": "2.2.3",
   "description": "sora system redis component",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
