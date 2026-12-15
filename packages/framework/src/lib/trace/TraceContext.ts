@@ -138,29 +138,39 @@ export abstract class TraceContext {
     return this.traceState_.serialize();
   }
 
-  run<R>(storage: AsyncLocalStorage<TraceContext>, callback: () => R): R {
+  run<R>(storage: AsyncLocalStorage<TraceContext | undefined>, callback: () => R): R {
     this.onStart();
+    let ret: R;
     try {
-      const ret = storage.run(this, callback);
-      if (ret instanceof Promise) {
-        ret.catch((err) => {
-          this.onError(err);
-        }).finally(() => {
-          this.onEnd();
-        });
-      } else {
-        this.onEnd();
-      }
-
-      return ret;
+      ret = storage.run(this, callback);
     } catch (err) {
       this.onError(ExError.fromError(err as Error));
+      this.onEnd();
       throw err;
     }
+
+    if (ret instanceof Promise) {
+      // 返回的 promise 在 span 结束之后才落定，调用方的续体里看到的是已经结束的 span
+      return ret.then(
+        (result) => {
+          this.onEnd();
+          return result;
+        },
+        (err) => {
+          this.onError(err);
+          this.onEnd();
+          throw err;
+        }
+      ) as unknown as R;
+    }
+
+    this.onEnd();
+    return ret;
   }
 
   private onStart() {
-    if (this.endNanoTime_) {
+    // 一个 TraceContext 只能运行一次，运行期间再次 start 同样拒绝
+    if (this.startNanoTime_) {
       throw new TraceError(TraceErrorCode.ErrDuplicateScopeStart, 'trace scope.start can only be called once');
     }
     this.startNanoTime_ = NanoTime.now();

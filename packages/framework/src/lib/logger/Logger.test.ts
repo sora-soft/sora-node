@@ -2,11 +2,13 @@ import 'reflect-metadata';
 
 import {afterEach, describe, expect, it} from '@jest/globals';
 
-import {ErrorLevel, ExError} from '../../utility/ExError.js';
 import {FrameworkErrorCode} from '../../ErrorCode.js';
+import {ErrorLevel, ExError} from '../../utility/ExError.js';
 import {FrameworkError} from '../../utility/FrameworkError.js';
 import {Context} from '../context/Context.js';
 import {RootScope} from '../context/scope/RootScope.js';
+import {InnerTraceContext} from '../trace/context/InnerTraceContext.js';
+import {Trace} from '../trace/Trace.js';
 import {type ILoggerData, Logger, LogLevel} from './Logger.js';
 import {LoggerOutput} from './LoggerOutput.js';
 
@@ -33,6 +35,20 @@ class TestOutput extends LoggerOutput {
       };
       check();
     });
+  }
+}
+
+// 可以把第一条日志卡在 output() 里，用来制造排队的后续日志
+class GatedOutput extends TestOutput {
+  holdNext = false;
+  waiting: (() => void) | undefined;
+
+  protected async output(log: ILoggerData): Promise<void> {
+    if (this.holdNext) {
+      this.holdNext = false;
+      await new Promise<void>(resolve => { this.waiting = resolve; });
+    }
+    this.logs.push(log);
   }
 }
 
@@ -128,6 +144,73 @@ describe('Logger', () => {
       logger.category.info('hello');
       await output.waitForLogs(1);
       expect(output.logs[0].category).toBe('runtime');
+    });
+  });
+
+  describe('trace', () => {
+    it('should carry the trace active when the log is written', async () => {
+      output = new TestOutput({});
+      logger = new Logger({identify: 'test'});
+      logger.pipe(output);
+      const trace = new InnerTraceContext();
+
+      Trace.run(trace, () => logger.info('cat', 'msg'));
+
+      await output.waitForLogs(1);
+      expect(output.logs[0].trace).toEqual({traceId: trace.traceId, spanId: trace.spanId});
+    });
+
+    it('should carry the trace of the innermost span', async () => {
+      output = new TestOutput({});
+      logger = new Logger({identify: 'test'});
+      logger.pipe(output);
+      const outer = new InnerTraceContext();
+      let inner: InnerTraceContext | undefined;
+
+      await Trace.run(outer, async () => {
+        logger.info('cat', 'outer');
+        inner = InnerTraceContext.create();
+        await Trace.run(inner, async () => {
+          logger.info('cat', 'inner');
+        });
+        logger.info('cat', 'outer again');
+      });
+
+      await output.waitForLogs(3);
+      const spans = output.logs.map(l => l.trace?.spanId);
+      expect(spans).toEqual([outer.spanId, inner!.spanId, outer.spanId]);
+      expect(output.logs.every(l => l.trace?.traceId === outer.traceId)).toBe(true);
+    });
+
+    it('should have no trace outside a trace', async () => {
+      output = new TestOutput({});
+      logger = new Logger({identify: 'test'});
+      logger.pipe(output);
+
+      logger.info('cat', 'msg');
+
+      await output.waitForLogs(1);
+      expect(output.logs[0].trace).toBeUndefined();
+    });
+
+    it('should keep each entry attached to its own trace when the output is queued', async () => {
+      const gated = new GatedOutput({});
+      output = gated;
+      logger = new Logger({identify: 'test'});
+      logger.pipe(gated);
+      const traceA = new InnerTraceContext();
+      const traceB = new InnerTraceContext();
+
+      // 第一条日志卡在 Output 里，第二条只能排队；排队的那条会在第一条日志提交者的上下文里输出
+      gated.holdNext = true;
+      Trace.run(traceA, () => logger.info('cat', 'a'));
+      Trace.run(traceB, () => logger.info('cat', 'b'));
+      expect(gated.waiting).toBeDefined();
+
+      gated.waiting!();
+      await new Promise(r => setTimeout(r, 20));
+
+      expect(gated.logs.map(l => l.trace?.traceId)).toEqual([traceA.traceId, traceB.traceId]);
     });
   });
 

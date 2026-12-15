@@ -14,6 +14,8 @@ import type {Node} from './Node.js';
 import {ProviderManager} from './rpc/provider/ProviderManager.js';
 import {RPCLogger} from './rpc/RPCLogger.js';
 import type {Service} from './Service.js';
+import {InnerTraceContext} from './trace/context/InnerTraceContext.js';
+import {Trace} from './trace/Trace.js';
 import type {Worker} from './Worker.js';
 
 class Runtime {
@@ -185,6 +187,11 @@ class Runtime {
     });
 
     this.frameLogger.success('runtime', {event: 'worker-started', name: worker.name, id: worker.id});
+  }
+
+  // 命令是一次独立的执行入口，为它开启一个 trace，命令执行过程中的日志都能按 traceId 关联
+  static async runCommand(worker: Worker, ...args: unknown[]) {
+    return Trace.run(InnerTraceContext.create(), () => worker.runCommand(...args));
   }
 
   static async uninstallWorker(id: string, reason: string) {

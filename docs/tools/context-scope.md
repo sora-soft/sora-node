@@ -104,17 +104,22 @@ Context.run(otherWorker.scope, () => {
 
 ### Context.wrap()
 
-将函数绑定到**当前**作用域。常用于将回调传递给不维护 AsyncLocalStorage 的第三方库：
+在 `wrap()` 调用的那一刻快照当前的作用域和追踪上下文，包装后的函数无论在哪里被调用，都在这个快照里执行。常用于将回调传递给不维护 AsyncLocalStorage 的第三方库：
 
 ```typescript
 const wrappedCallback = Context.wrap(async (data) => {
-  // 在 wrap() 调用时的作用域中执行
+  // 在 wrap() 调用时的作用域和 trace 中执行
   const scope = Context.current();
+  const trace = Trace.current();
 });
 
 // 传递给第三方库
 thirdPartyLib.onData(wrappedCallback);
 ```
+
+追踪上下文是按 `wrap()` 那一刻的状态带走的：当时在追踪链路里，回调里就能拿回同一个 trace（即使那个 span 已经结束）；当时不在，回调里也不会拿到调用方的 trace。回调里的日志因此能和发起它的那次请求关联到一起，详见[日志](/tools/logging#与追踪关联)。
+
+`Context.bind(scope, fn)` 绑定的是固定的作用域，不涉及追踪上下文，其中的 `Trace.current()` 取的是调用时刻的 trace。
 
 ### Context.chain()
 

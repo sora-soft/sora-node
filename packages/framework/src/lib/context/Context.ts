@@ -1,5 +1,6 @@
 import {AsyncLocalStorage} from 'node:async_hooks';
 
+import {Trace} from '../trace/Trace.js';
 import type {Scope} from './Scope.js';
 import {RootScope} from './scope/RootScope.js';
 
@@ -86,8 +87,11 @@ export class Context {
   }
 
   static wrap<Args extends any[], R>(func: (...args: Args) => R): (...args: Args) => R {
+    // 在 wrap 的这一刻快照作用域和追踪上下文：回调可能在别的异步上下文里被调用（如不维护 AsyncLocalStorage 的第三方库）
+    const storage = this.currentStorage();
+    const trace = Trace.current();
     return (...args: Args): R => {
-      return this.storage_.run(this.currentStorage(), func, ...args);
+      return Trace.resume(trace, () => this.storage_.run(storage, func, ...args));
     };
   }
 

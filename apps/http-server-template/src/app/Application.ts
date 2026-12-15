@@ -70,7 +70,7 @@ class Application {
     if (!worker)
       throw new AppError(AppErrorCode.ErrWorkerNotCreated, `ERR_WORKER_NOT_CREATED, worker=${name}`);
     await Runtime.installWorker(worker);
-    const result = await worker.runCommand(args);
+    const result = await Runtime.runCommand(worker, args);
     if (result) {
       this.appLog.success('worker', 'Run command success');
     }

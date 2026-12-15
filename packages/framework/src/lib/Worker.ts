@@ -16,6 +16,8 @@ import {WorkerScope} from './context/scope/WorkerScope.js';
 import {Logger} from './logger/Logger.js';
 import type {Provider} from './rpc/provider/Provider.js';
 import {Runtime} from './Runtime.js';
+import {InnerTraceContext} from './trace/context/InnerTraceContext.js';
+import {Trace} from './trace/Trace.js';
 
 @Context.scopeClass
 abstract class Worker {
@@ -80,9 +82,13 @@ abstract class Worker {
       }
 
       const startTime = Date.now();
-      await this.doJob(executor).catch((err: Error) => {
-        Runtime.frameLogger.category.error(err, {event: 'do-interval-job-error', error: Logger.errorMessage(err)});
-      });
+      // 每次执行开启一个 trace，任务内（包括执行失败时）的日志都能按 traceId 关联
+      await Trace.run(InnerTraceContext.create(), async () => {
+        await this.doJob(executor).catch((err: Error) => {
+          Runtime.frameLogger.category.error(err, {event: 'do-interval-job-error', error: Logger.errorMessage(err)});
+          throw err;
+        });
+      }).catch(Utility.null);
       const nextExecuteMS = timeMS + startTime - Date.now();
       if (nextExecuteMS > 0)
         await this.intervalJobTimer_.timeout(nextExecuteMS);

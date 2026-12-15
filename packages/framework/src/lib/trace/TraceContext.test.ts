@@ -2,10 +2,22 @@ import 'reflect-metadata';
 
 import {describe, expect, it, jest} from '@jest/globals';
 
+import {TraceErrorCode} from '../../ErrorCode.js';
 import {Trace} from './Trace.js';
 import {invalidSpanId, invalidTraceId, TraceContext, TraceFlag, TraceState} from './TraceContext.js';
+import type {TraceError} from './TraceError.js';
 
 class TestTraceContext extends TraceContext {}
+
+// 取出重复起始时抛出的错误，便于断言错误码
+function startError(ctx: TraceContext): TraceError | undefined {
+  try {
+    Trace.run(ctx, () => {});
+    return undefined;
+  } catch (err) {
+    return err as TraceError;
+  }
+}
 
 describe('TraceContext', () => {
   describe('IDs', () => {
@@ -135,6 +147,119 @@ describe('TraceContext', () => {
       Trace.run(ctx, () => {
         expect(Trace.current()).toBe(ctx);
       });
+    });
+  });
+
+  describe('run() lifecycle', () => {
+    it('should end the span before an async callback resolves to the caller', async () => {
+      const endHandler = jest.fn();
+      TraceContext.endChannel.subscribe(endHandler);
+      const ctx = new TestTraceContext();
+
+      await Trace.run(ctx, async () => {
+        await new Promise(r => setTimeout(r, 5));
+        expect(Trace.current()).toBe(ctx);
+        expect(ctx.finished).toBe(false);
+      });
+
+      TraceContext.endChannel.unsubscribe(endHandler);
+      expect(ctx.finished).toBe(true);
+      expect(Trace.current()).toBeUndefined();
+      expect(endHandler).toHaveBeenCalledTimes(1);
+    });
+
+    it('should end the span before an async rejection reaches the caller', async () => {
+      const endHandler = jest.fn();
+      TraceContext.endChannel.subscribe(endHandler);
+      const ctx = new TestTraceContext();
+      let endedWhenCaught = false;
+
+      await Trace.run(ctx, async () => {
+        throw new Error('async failed');
+      }).catch((err: Error) => {
+        endedWhenCaught = ctx.finished;
+        expect(err.message).toBe('async failed');
+      });
+
+      TraceContext.endChannel.unsubscribe(endHandler);
+      expect(endedWhenCaught).toBe(true);
+      expect(endHandler).toHaveBeenCalledTimes(1);
+    });
+
+    it('should end the span when the callback throws synchronously', () => {
+      const startHandler = jest.fn();
+      const endHandler = jest.fn();
+      TraceContext.startChannel.subscribe(startHandler);
+      TraceContext.endChannel.subscribe(endHandler);
+      const ctx = new TestTraceContext();
+
+      expect(() => Trace.run(ctx, () => {
+        throw new Error('sync failed');
+      })).toThrow('sync failed');
+
+      TraceContext.startChannel.unsubscribe(startHandler);
+      TraceContext.endChannel.unsubscribe(endHandler);
+      expect(ctx.finished).toBe(true);
+      expect(ctx.error?.message).toBe('sync failed');
+      expect(startHandler).toHaveBeenCalledTimes(1);
+      expect(endHandler).toHaveBeenCalledTimes(1);
+    });
+
+    it('should pass the result and the rejection of the callback through', async () => {
+      await expect(Trace.run(new TestTraceContext(), async () => 42)).resolves.toBe(42);
+      await expect(Trace.run(new TestTraceContext(), async () => {
+        throw new Error('boom');
+      })).rejects.toThrow('boom');
+    });
+
+    it('should refuse to start a context a second time after it finished', async () => {
+      const startHandler = jest.fn();
+      TraceContext.startChannel.subscribe(startHandler);
+      const ctx = new TestTraceContext();
+      await Trace.run(ctx, async () => {});
+
+      const err = startError(ctx);
+
+      TraceContext.startChannel.unsubscribe(startHandler);
+      expect(err?.code).toBe(TraceErrorCode.ErrDuplicateScopeStart);
+      expect(startHandler).toHaveBeenCalledTimes(1);
+    });
+
+    it('should refuse to start a context that is still running', async () => {
+      const endHandler = jest.fn();
+      TraceContext.endChannel.subscribe(endHandler);
+      const ctx = new TestTraceContext();
+      let release: () => void = () => {};
+      const running = Trace.run(ctx, () => new Promise<void>(resolve => { release = resolve; }));
+
+      const err = startError(ctx);
+      release();
+      await running;
+
+      TraceContext.endChannel.unsubscribe(endHandler);
+      expect(err?.code).toBe(TraceErrorCode.ErrDuplicateScopeStart);
+      expect(ctx.finished).toBe(true);
+      expect(endHandler).toHaveBeenCalledTimes(1);
+    });
+
+    it('should not leave an unhandled rejection when a running context is started again', async () => {
+      const unhandled = jest.fn();
+      process.on('unhandledRejection', unhandled);
+      try {
+        const ctx = new TestTraceContext();
+        let release: () => void = () => {};
+        const running = Trace.run(ctx, () => new Promise<void>(resolve => { release = resolve; }));
+
+        expect(startError(ctx)?.code).toBe(TraceErrorCode.ErrDuplicateScopeStart);
+        release();
+        await running;
+        // unhandledRejection 要等当前一轮的微任务排空之后才会上报
+        await new Promise(r => setImmediate(r));
+
+        expect(unhandled).not.toHaveBeenCalled();
+      } finally {
+        process.off('unhandledRejection', unhandled);
+      }
     });
   });
 

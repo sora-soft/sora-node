@@ -74,6 +74,8 @@ await this.connectComponent(Com.redis);
 
 运行时，应用通过 `Application.startCommand()` 以命令模式启动：仅初始化运行时和指定的 Worker，执行完 `runCommand()` 后自动退出进程。
 
+命令通过 `Runtime.runCommand(worker, args)` 执行：它调用 `worker.runCommand(args)`，并为这次执行开启一条 trace，命令过程中的日志可以按 `traceId` 关联。
+
 `runCommand()` 的返回值用于标识命令是否成功执行：
 - 返回 `true` — 命令执行成功，`Application.startCommand()` 会打印成功日志后退出
 - 返回 `false` — 命令未识别或未执行，基类默认实现即返回 `false`
@@ -124,7 +126,7 @@ sora generate:command Migrate
 // Application.startCommand() 内部流程：
 // 1. 启动运行时（加载配置、连接组件）
 // 2. 创建并安装指定的 Worker
-// 3. 调用 worker.runCommand(args)
+// 3. 调用 Runtime.runCommand(worker, args)，它执行 worker.runCommand(args)
 // 4. 执行完成后自动 shutdown
 await Application.startCommand(config, 'migrate-command', ['sync']);
 ```

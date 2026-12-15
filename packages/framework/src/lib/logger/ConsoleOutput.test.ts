@@ -106,4 +106,17 @@ describe('ConsoleOutput', () => {
     const outputStr = logSpy.mock.calls[0][0];
     expect(outputStr).toContain('[CUSTOM]');
   });
+
+  it('should not print the trace and keep the line format', async () => {
+    logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
+    output = new ConsoleOutput({});
+    const traceId = '0123456789abcdef0123456789abcdef';
+    const spanId = 'abcdef0123456789';
+    output.log({...makeLog(LogLevel.Info, '"hello world"'), trace: {traceId, spanId}});
+    await new Promise(r => setTimeout(r, 50));
+    const outputStr = logSpy.mock.calls[0][0];
+    expect(outputStr).toContain('test.ts:1,"hello world"');
+    expect(outputStr).not.toContain(traceId);
+    expect(outputStr).not.toContain(spanId);
+  });
 });

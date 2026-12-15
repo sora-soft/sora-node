@@ -3,7 +3,11 @@ import 'reflect-metadata';
 import {describe, expect, it} from '@jest/globals';
 
 import {MockScope} from '../../test/tools/mock/MockScope.js';
+import {InnerTraceContext} from '../trace/context/InnerTraceContext.js';
+import {Trace} from '../trace/Trace.js';
+import type {TraceContext} from '../trace/TraceContext.js';
 import {Context} from './Context.js';
+import type {Scope} from './Scope.js';
 import {RootScope} from './scope/RootScope.js';
 
 describe('Context', () => {
@@ -130,13 +134,26 @@ describe('Context', () => {
   });
 
   describe('wrap()', () => {
-    it('should run function in current scope at call time', () => {
-      const fn = Context.wrap(() => Context.current());
-      expect(fn()).toBe(Context.root);
-
+    it('should run the function in the scope captured at wrap time', () => {
       const scope = new MockScope();
+      let fn!: () => Scope<unknown> | undefined;
       Context.run(scope, () => {
-        expect(fn()).toBe(scope);
+        fn = Context.wrap(() => Context.current());
+      });
+
+      expect(fn()).toBe(scope);
+    });
+
+    it('should not follow the scope of the caller', () => {
+      const wrappedScope = new MockScope();
+      let fn!: () => Scope<unknown> | undefined;
+      Context.run(wrappedScope, () => {
+        fn = Context.wrap(() => Context.current());
+      });
+
+      const callerScope = new MockScope();
+      Context.run(callerScope, () => {
+        expect(fn()).toBe(wrappedScope);
       });
     });
 
@@ -145,6 +162,42 @@ describe('Context', () => {
       const result = fn(42);
       expect(result.scope).toBe(Context.root);
       expect(result.a).toBe(42);
+    });
+
+    it('should carry the trace captured at wrap time, even after that span ended', async () => {
+      const trace = new InnerTraceContext();
+      let fn!: () => TraceContext | undefined;
+      let fnAsync!: () => Promise<TraceContext | undefined>;
+      await Trace.run(trace, async () => {
+        fn = Context.wrap(() => Trace.current());
+        fnAsync = Context.wrap(async () => {
+          await new Promise(r => setTimeout(r, 5));
+          return Trace.current();
+        });
+      });
+
+      expect(fn()).toBe(trace);
+      expect(await fnAsync()).toBe(trace);
+    });
+
+    it('should not follow the trace of the caller', async () => {
+      const wrappedTrace = new InnerTraceContext();
+      let fn!: () => TraceContext | undefined;
+      await Trace.run(wrappedTrace, async () => {
+        fn = Context.wrap(() => Trace.current());
+      });
+
+      await Trace.run(new InnerTraceContext(), async () => {
+        expect(fn()).toBe(wrappedTrace);
+      });
+    });
+
+    it('should stay outside any trace when wrapped without one', async () => {
+      const fn = Context.wrap(() => Trace.current());
+
+      await Trace.run(new InnerTraceContext(), async () => {
+        expect(fn()).toBeUndefined();
+      });
     });
   });
 

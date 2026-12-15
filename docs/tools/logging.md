@@ -12,7 +12,7 @@ Logger (产生日志数据)
   │  │ time, timeString, identify,     │
   │  │ category, level, error,         │
   │  │ content, position, stack,       │
-  │  │ raw, pid                         │
+  │  │ raw, pid, trace                 │
   │  └──────────────────────────────────┘
   │
   ├── pipe(ConsoleOutput)  ──▶ console.log (彩色)
@@ -62,6 +62,21 @@ this.logger_.category.info({ event: 'sync-completed', count: 100 });
 // category 自动推断为当前作用域的名称
 ```
 
+## 与追踪关联
+
+日志是在追踪链路里写入的，`ILoggerData.trace` 就会带上当前的 `traceId` 和 `spanId`；不在追踪链路里写入的日志（启动、连接管理、定时器等）没有这个字段。
+
+| 字段 | 说明 |
+|------|------|
+| `trace.traceId` | 32 位十六进制。一条调用链跨多个服务都是同一个值，用它找全一次请求的全部日志 |
+| `trace.spanId` | 16 位十六进制。写入这条日志时所在的 span，用来区分链路里的各个段落 |
+
+RPC 请求的处理过程（中间件、handler 以及它们 `await` 到的代码）都在服务端 span 里，这些日志天然带上 trace。定时任务 `doJobInterval` 的每次执行和命令 `Runtime.runCommand` 会各自开启一条 trace，入口自己的日志因此也能关联。
+
+`trace` 是在**写入日志的那一刻**取的，和 Output 何时输出无关，所以排队的日志也不会串到别的请求上。模板的 FileOutput 会把它作为一个字段输出，`ConsoleOutput` 不打印。
+
+需要跨过异步链断裂的地方（第三方库的回调、共享事件源的回调）时，用 `Context.wrap` 把作用域和 trace 一并带过去，见[上下文与作用域](/tools/context-scope#context-wrap)。
+
 ## Output
 
 Output 通过 `pipe()` 挂载到 Logger，支持链式调用：
@@ -98,18 +113,37 @@ const consoleOutput = new ConsoleOutput({
 2024-01-15T10:30:00+08:00,2,framework,runtime,Runtime.ts:38,{"event":"load-config"}
 ```
 
+`ConsoleOutput` 不打印 trace，即使日志带有 trace 也保持上面的格式。
+
 ### FileOutput
 
-模板项目内置，按日期自动轮转日志文件：
+模板项目内置，按日期自动轮转日志文件，以 JSON Lines 输出，一行一条：
 
 ```typescript
 import { FileOutput } from './lib/FileLogger.js';
 
+// 路径里的字面量部分用方括号括起来，其余部分按 moment 的格式解析
 const fileOutput = new FileOutput({
   levels: logLevels,
-  fileFormat: 'logs/app-YYYY-MM-DD.log',
+  fileFormat: '[logs/app-]YYYY-MM-DD[.log]',
 });
 ```
+
+每行是一个 JSON 对象：
+
+```json
+{"time":"2026-01-15T02:30:00.000Z","level":2,"identify":"rpc","category":"service.account","position":"Route.ts:137","pid":12345,"trace":{"traceId":"4bf92f3577b34da6a3ce929d0e0e4736","spanId":"00f067aa0ba902b7"},"content":{"event":"receive-rpc-request","method":"login"}}
+```
+
+| 字段 | 说明 |
+|------|------|
+| `time` | ISO 8601 时间 |
+| `level` | 日志级别，与 `LogLevel` 的枚举值一致 |
+| `identify` / `category` / `position` | 来源信息，与 `ConsoleOutput` 输出的对应列一致 |
+| `pid` | 进程 ID |
+| `trace` | `traceId` 和 `spanId`，不在追踪链路里时没有这个字段 |
+| `error` | 错误的 `code`、`name`、`message`、`stack`、`args`，没有错误时没有这个字段 |
+| `content` | 结构化的日志内容，即传给 Logger 的原始内容 |
 
 ### 自定义 Output
 
@@ -126,6 +160,7 @@ class DatabaseOutput extends LoggerOutput {
       identify: log.identify,
       category: log.category,
       content: log.content,
+      traceId: log.trace?.traceId,
     });
   }
 

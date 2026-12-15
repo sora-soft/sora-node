@@ -2,8 +2,19 @@ import 'reflect-metadata';
 
 import {describe, expect, it} from '@jest/globals';
 
+import {Context} from '../lib/context/Context.js';
+import type {Scope} from '../lib/context/Scope.js';
+import {InnerTraceContext} from '../lib/trace/context/InnerTraceContext.js';
+import {Trace} from '../lib/trace/Trace.js';
+import type {TraceContext} from '../lib/trace/TraceContext.js';
 import {MockScope} from '../test/tools/mock/MockScope.js';
 import {QueueExecutor} from './QueueExecutor.js';
+
+interface IJobContext {
+  chain: string[];
+  current: Scope<unknown> | null;
+  trace: TraceContext | undefined;
+}
 
 describe('QueueExecutor', () => {
   it('should execute jobs in order', async () => {
@@ -61,5 +72,61 @@ describe('QueueExecutor', () => {
     expect(executor.isIdle).toBe(true);
     await executor.doJob(async () => {});
     expect(executor.isIdle).toBe(true);
+  });
+
+  describe('job context', () => {
+    const capture = (): IJobContext => ({
+      chain: Context.chain().map(s => s.id),
+      current: Context.current(),
+      trace: Trace.current(),
+    });
+
+    it('should run jobs in the scope of the executor', async () => {
+      const executorScope = new MockScope();
+      const executor = new QueueExecutor(executorScope);
+      executor.start();
+      const seen: IJobContext[] = [];
+
+      await executor.doJob(async () => { seen.push(capture()); });
+      await executor.doJob(async () => { seen.push(capture()); });
+
+      expect(seen[0].current).toBe(executorScope);
+      expect(seen[1].current).toBe(executorScope);
+    });
+
+    it('should run a queued job in the context of its submitter, not of the one draining the queue', async () => {
+      const executorScope = new MockScope();
+      const executor = new QueueExecutor(executorScope);
+      executor.start();
+
+      const scopeA = new MockScope();
+      const scopeB = new MockScope();
+      const traceA = new InnerTraceContext();
+      const traceB = new InnerTraceContext();
+      const seen: IJobContext[] = [];
+
+      // 第一个任务占住队列，后面提交的任务只能排队，由第一个任务的提交者负责依次执行
+      let release: () => void = () => {};
+      const first = Context.run(scopeA, () => Trace.run(traceA, () => executor.doJob(async () => {
+        seen.push(capture());
+        await new Promise<void>(resolve => { release = resolve; });
+      })));
+      const queued = Context.run(scopeB, () => Trace.run(traceB, () => executor.doJob(async () => {
+        seen.push(capture());
+      })));
+
+      release();
+      await Promise.all([first, queued]);
+
+      expect(seen).toHaveLength(2);
+      expect(seen[0].chain).toContain(scopeA.id);
+      expect(seen[0].chain).not.toContain(scopeB.id);
+      expect(seen[0].current).toBe(executorScope);
+      expect(seen[0].trace).toBe(traceA);
+      expect(seen[1].chain).toContain(scopeB.id);
+      expect(seen[1].chain).not.toContain(scopeA.id);
+      expect(seen[1].current).toBe(executorScope);
+      expect(seen[1].trace).toBe(traceB);
+    });
   });
 });

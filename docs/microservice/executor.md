@@ -47,6 +47,8 @@ await this.doJobInterval(async () => {
 
 > **提示：** `doJobInterval` 不是精确的定时调度器。每次任务执行完毕后才开始计算下一次间隔。
 
+> **提示：** 每次任务执行都会开启一条 trace，任务内（包括执行失败时）的日志都带同一个 `traceId`，见[分布式追踪](/tools/observability#独立入口的-trace)。
+
 ## 停止保证
 
 当 Worker/Service 停止时，关闭流程如下：

@@ -1,3 +1,4 @@
+import {Context} from '../lib/context/Context.js';
 import type {Scope} from '../lib/context/Scope.js';
 import type {JobExecutor} from './Executor.js';
 import {Executor} from './Executor.js';
@@ -17,10 +18,11 @@ class QueueExecutor<S extends Scope<unknown> = Scope<unknown>> extends Executor<
       return;
 
     const promise = new Promise<T>((resolve, reject) => {
+      // 排队的任务会在别的调用方的异步上下文里执行，所以提交时快照上下文，轮到执行时再恢复
       this.executorQueue_.push({
         resolve,
         reject,
-        executor,
+        executor: Context.wrap(() => this.runInContext(executor)),
       });
     });
     this.doJobInQueue().catch(Utility.null);
@@ -41,22 +43,20 @@ class QueueExecutor<S extends Scope<unknown> = Scope<unknown>> extends Executor<
 
     this.isDoingJob_ = true;
 
-    await this.runInContext(async () => {
-      while(this.executorQueue_.length) {
-        const info = this.executorQueue_.shift();
-        if (!info)
-          break;
+    while(this.executorQueue_.length) {
+      const info = this.executorQueue_.shift();
+      if (!info)
+        break;
 
-        let hasError = false;
-        const result = await info.executor().catch((err: ExError) => {
-          info.reject(err);
-          hasError = true;
-        });
-        if (!hasError) {
-          info.resolve(result);
-        }
+      let hasError = false;
+      const result = await info.executor().catch((err: ExError) => {
+        info.reject(err);
+        hasError = true;
+      });
+      if (!hasError) {
+        info.resolve(result);
       }
-    });
+    }
 
     if (this.stopCallback_)
       this.stopCallback_();

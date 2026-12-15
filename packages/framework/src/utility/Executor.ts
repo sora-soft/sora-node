@@ -1,6 +1,5 @@
 import {Context} from '../lib/context/Context.js';
 import {type Scope} from '../lib/context/Scope.js';
-import {TraceContext} from '../lib/trace/TraceContext.js';
 
 export type JobExecutor<T = unknown> = () => Promise<T>;
 
@@ -43,7 +42,7 @@ class Executor<S extends Scope<unknown> = Scope<unknown>> {
   }
 
   protected runInContext<T>(callback: () => Promise<T>): Promise<T> {
-    if (this.scope_ && !(this.scope_ instanceof TraceContext)) {
+    if (this.scope_) {
       return Context.run(this.scope_, callback);
     } else {
       return callback();

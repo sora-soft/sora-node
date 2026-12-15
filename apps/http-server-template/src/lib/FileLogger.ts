@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import {type ILoggerData, type ILoggerOutputOptions, LoggerOutput, Utility} from '@sora-soft/framework';
+import {type ILoggerData, type ILoggerOutputOptions, Logger, LoggerOutput, Utility} from '@sora-soft/framework';
 import {mkdirp} from 'mkdirp';
 import moment from 'moment';
 
@@ -24,7 +24,19 @@ class FileOutput extends LoggerOutput {
       await this.createFileStream(filename);
     }
     if (this.stream_) {
-      this.stream_.write(`${data.timeString},${data.level},${data.identify},${data.category},${data.position},${data.content}\n`);
+      // JSON Lines，一行一条：content 是结构化的日志内容，trace 和 error 只在有的时候出现
+      const line = JSON.stringify({
+        time: data.time.toISOString(),
+        level: data.level,
+        identify: data.identify,
+        category: data.category,
+        position: data.position,
+        pid: data.pid,
+        trace: data.trace,
+        error: data.error ? Logger.errorMessage(data.error) : undefined,
+        content: data.raw,
+      });
+      this.stream_.write(`${line}\n`);
     }
   }
 

@@ -3,8 +3,11 @@ import '../codec/JsonBufferCodec.js';
 
 import {afterEach, describe, expect, it} from '@jest/globals';
 
+import {RPCHeader} from '../../Const.js';
 import {WorkerState} from '../../Enum.js';
 import {RamDiscovery} from '../../test/RamDiscovery.js';
+import {type ILoggerData} from '../logger/Logger.js';
+import {LoggerOutput} from '../logger/LoggerOutput.js';
 import {Node} from '../Node.js';
 import {Codec} from '../rpc/Codec.js';
 import {Provider} from '../rpc/provider/Provider.js';
@@ -13,7 +16,19 @@ import {Route} from '../rpc/Route.js';
 import {Runtime} from '../Runtime.js';
 import {TCPConnector} from '../tcp/TCPConnector.js';
 import {TCPListener} from '../tcp/TCPListener.js';
+import {InnerTraceContext} from '../trace/context/InnerTraceContext.js';
+import {Trace} from '../trace/Trace.js';
 import {Worker} from '../Worker.js';
+
+class CollectOutput extends LoggerOutput {
+  logs: ILoggerData[] = [];
+
+  protected async output(log: ILoggerData): Promise<void> {
+    this.logs.push(log);
+  }
+
+  async end(): Promise<void> {}
+}
 
 class EchoRoute extends Route {
   @Route.method
@@ -117,5 +132,49 @@ describe('FullStackRpc', () => {
 
     const result = await provider.rpc().add({a: 3, b: 4});
     expect(result).toEqual({sum: 7});
+  });
+
+  it('should bring the server span traceparent back through the response', async () => {
+    await setupNode('trace-node', [45400, 45500]);
+
+    const rt = Runtime as any;
+    const worker = new TestWorker('trace-worker', {alias: 'trace'});
+    await rt.installWorker(worker);
+
+    const provider = new Provider<EchoRoute>('node');
+    await worker.registerProvider(provider);
+
+    await wait(500);
+
+    const root = new InnerTraceContext();
+    const response = await Trace.run(root, async () => provider.rpc().echo({msg: 'hello'}, {}, true));
+
+    // 回包带回的是服务端 span 的 traceparent，它和客户端 span 在同一条 trace 上
+    expect(response.getHeader(RPCHeader.RPCTraceParent)).toMatch(new RegExp(`^00-${root.traceId}-[0-9a-f]{16}-01$`));
+  });
+
+  it('should attach the trace id to the logs written while handling the RPC', async () => {
+    await setupNode('log-node', [45600, 45700]);
+
+    const rt = Runtime as any;
+    const worker = new TestWorker('log-worker', {alias: 'log'});
+    await rt.installWorker(worker);
+
+    const provider = new Provider<EchoRoute>('node');
+    await worker.registerProvider(provider);
+
+    const output = new CollectOutput({});
+    Runtime.rpcLogger.pipe(output);
+
+    await wait(500);
+
+    const root = new InnerTraceContext();
+    await Trace.run(root, async () => provider.rpc().echo({msg: 'hello'}));
+    await wait(100);
+
+    const received = output.logs.find(l => (l.raw as {event?: string}).event === 'receive-rpc-request');
+    expect(received?.trace?.traceId).toBe(root.traceId);
+    // 服务端 span 是客户端 span 的子节点，不是这条 trace 的根
+    expect(received?.trace?.spanId).not.toBe(root.spanId);
   });
 });

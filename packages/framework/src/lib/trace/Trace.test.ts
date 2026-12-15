@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 
-import {describe, expect, it} from '@jest/globals';
+import {describe, expect, it, jest} from '@jest/globals';
 
 import {Trace} from './Trace.js';
 import {TraceContext} from './TraceContext.js';
@@ -52,6 +52,59 @@ describe('Trace', () => {
         expect(Trace.current()).toBe(ctx2);
       });
       expect(Trace.current()).toBe(ctx1);
+    });
+  });
+
+  describe('resume()', () => {
+    it('should return to an existing context without touching its lifecycle', async () => {
+      const startHandler = jest.fn();
+      const endHandler = jest.fn();
+      TraceContext.startChannel.subscribe(startHandler);
+      TraceContext.endChannel.subscribe(endHandler);
+      const ctx = new TestTraceContext();
+      await Trace.run(ctx, async () => {});
+
+      Trace.resume(ctx, () => {
+        expect(Trace.current()).toBe(ctx);
+      });
+
+      TraceContext.startChannel.unsubscribe(startHandler);
+      TraceContext.endChannel.unsubscribe(endHandler);
+      expect(Trace.current()).toBeUndefined();
+      expect(startHandler).toHaveBeenCalledTimes(1);
+      expect(endHandler).toHaveBeenCalledTimes(1);
+    });
+
+    it('should let spans started inside attach to the resumed context', async () => {
+      const ctx = new TestTraceContext();
+      await Trace.run(ctx, async () => {});
+
+      await Trace.resume(ctx, async () => {
+        const child = new TestTraceContext();
+        expect(child.traceId).toBe(ctx.traceId);
+        expect(child.parentSpanId).toBe(ctx.spanId);
+      });
+    });
+
+    it('should keep the resumed context across an async boundary', async () => {
+      const ctx = new TestTraceContext();
+      await Trace.run(ctx, async () => {});
+
+      await Trace.resume(ctx, async () => {
+        await new Promise(r => setTimeout(r, 5));
+        expect(Trace.current()).toBe(ctx);
+      });
+    });
+
+    it('should stay outside any trace when resumed without a context', async () => {
+      const outer = new TestTraceContext();
+
+      await Trace.run(outer, async () => {
+        await Trace.resume(undefined, async () => {
+          expect(Trace.current()).toBeUndefined();
+        });
+        expect(Trace.current()).toBe(outer);
+      });
     });
   });
 });

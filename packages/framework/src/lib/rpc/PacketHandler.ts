@@ -42,6 +42,8 @@ export class PacketHandler {
           if (workerScope) {
             headers[RPCHeader.RpcServiceId] = workerScope.id;
           }
+          // 回包带回服务端 span 的 traceparent，响应路径上没有追踪上下文的日志靠它关联到这次 RPC
+          headers[RPCHeader.RPCTraceParent] = context.toRPCTraceParentHeader();
 
           const createErrorResPacket = (err: ExError) => {
             return {
@@ -119,7 +121,8 @@ export class PacketHandler {
         }
 
         if (!responseWaiter) {
-          Runtime.frameLogger.warn('connector', {event: 'receive-response-without-response-waiter', session: connector.session});
+          // 响应包在 socket 的异步上下文里处理，没有追踪上下文可用，所以显式打印回包带回的 traceparent
+          Runtime.frameLogger.warn('connector', {event: 'receive-response-without-response-waiter', session: connector.session, traceParent: data.headers[RPCHeader.RPCTraceParent]});
           return;
         }
 

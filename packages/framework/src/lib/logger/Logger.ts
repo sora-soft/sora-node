@@ -6,10 +6,16 @@ import {ErrorLevel, ExError} from '../../utility/ExError.js';
 import {Utility} from '../../utility/Utility.js';
 import {Context} from '../context/Context.js';
 import {LogScope} from '../context/scope/LogScope.js';
+import {Trace} from '../trace/Trace.js';
 import type {LoggerOutput} from './LoggerOutput.js';
 
 export interface ILoggerOptions {
   identify: string;
+}
+
+export interface ILoggerTrace {
+  traceId: string;
+  spanId: string;
 }
 
 export interface ILoggerData {
@@ -24,6 +30,8 @@ export interface ILoggerData {
   stack: ErrorStackParser.StackFrame[];
   raw: any;
   pid: number;
+  // 写入这条日志时所在的追踪上下文，不在追踪链路里时没有这个字段
+  trace?: ILoggerTrace;
 }
 
 export enum LogLevel {
@@ -150,6 +158,8 @@ class Logger {
   private write(level: LogLevel, category: string, error: Error | null | undefined, content: unknown, boundaryFn: Function = this.write) {
     const now = new Date();
     const timeString = Utility.formatLogTimeString();
+    // 追踪上下文必须在写日志的这一刻取：Output 是排队异步输出的，那时已经不在调用方的上下文里
+    const trace = Trace.current();
 
     const err = new Error();
     Error.captureStackTrace(err, boundaryFn);
@@ -177,6 +187,7 @@ class Logger {
         stack: Logger.getStack(),
         position,
         raw: content,
+        trace: trace ? {traceId: trace.traceId, spanId: trace.spanId} : undefined,
       });
     }
   }

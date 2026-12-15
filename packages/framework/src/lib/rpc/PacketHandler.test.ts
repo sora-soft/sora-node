@@ -1,14 +1,19 @@
 import 'reflect-metadata';
 import '../../lib/codec/JsonBufferCodec.js';
 
-import {afterEach, describe, expect, it} from '@jest/globals';
+import {afterEach, describe, expect, it, jest} from '@jest/globals';
 
 import {RPCHeader} from '../../Const.js';
 import {OPCode} from '../../Enum.js';
-import type {IRawNetPacket, IRawResPacket} from '../../interface/rpc.js';
+import type {IRawNetPacket, IRawReqPacket, IRawResPacket} from '../../interface/rpc.js';
 import {MockConnector} from '../../test/tools/mock/MockConnector.js';
 import {Waiter} from '../../utility/Waiter.js';
+import {Runtime} from '../Runtime.js';
+import {Trace} from '../trace/Trace.js';
+import type {TraceContext} from '../trace/TraceContext.js';
 import {PacketHandler} from './PacketHandler.js';
+
+const traceParent = '00-0123456789abcdef0123456789abcdef-abcdef0123456789-01';
 
 describe('PacketHandler', () => {
   const connectors: MockConnector[] = [];
@@ -134,8 +139,6 @@ describe('PacketHandler', () => {
   describe('Trace span creation', () => {
     it('should create trace context from Request headers', async () => {
       const [server, _client] = await createPair();
-      const traceParent = '00-0123456789abcdef0123456789abcdef-abcdef0123456789-01';
-
       let callbackCalled = false;
       const callback = async () => {
         callbackCalled = true;
@@ -154,6 +157,105 @@ describe('PacketHandler', () => {
       }, server, callback);
 
       expect(callbackCalled).toBe(true);
+    });
+
+    it('should make the server span available to the callback', async () => {
+      const [server, _client] = await createPair();
+      let serverSpan: TraceContext | undefined;
+      const callback = async () => {
+        serverSpan = Trace.current();
+        return null;
+      };
+
+      await PacketHandler.handleNetPacket({
+        opcode: OPCode.Request,
+        method: 'test',
+        service: 'test',
+        headers: {[RPCHeader.RpcIdHeader]: 'rpc-4', [RPCHeader.RPCTraceParent]: traceParent},
+        payload: {},
+      }, server, callback);
+
+      expect(serverSpan?.traceId).toBe('0123456789abcdef0123456789abcdef');
+      expect(serverSpan?.parentSpanId).toBe('abcdef0123456789');
+      expect(serverSpan?.finished).toBe(true);
+    });
+  });
+
+  describe('response traceparent', () => {
+    const request = (rpcId: string, headers: Record<string, string> = {}): IRawReqPacket => ({
+      opcode: OPCode.Request,
+      method: 'test',
+      service: 'test',
+      headers: {[RPCHeader.RpcIdHeader]: rpcId, ...headers},
+      payload: {},
+    });
+
+    const echo = async (packet: IRawNetPacket): Promise<IRawResPacket> => ({opcode: OPCode.Response, headers: {}, payload: {error: null, result: (packet as any).payload}});
+
+    it('should bring the server span back in the response headers', async () => {
+      const [server, client] = await createPair();
+      let received: any = null;
+      client.dataSubject.subscribe(data => { received = data; });
+      let serverSpan: TraceContext | undefined;
+      const callback = async (packet: IRawNetPacket) => {
+        serverSpan = Trace.current();
+        return echo(packet);
+      };
+
+      await PacketHandler.handleNetPacket(request('rpc-t1', {[RPCHeader.RPCTraceParent]: traceParent}), server, callback);
+      await new Promise(r => setTimeout(r, 50));
+
+      expect(received.headers[RPCHeader.RPCTraceParent]).toBe(serverSpan!.toRPCTraceParentHeader());
+      // 沿用调用方的 trace，span 是服务端自己生成的
+      expect(received.headers[RPCHeader.RPCTraceParent]).toMatch(/^00-0123456789abcdef0123456789abcdef-[0-9a-f]{16}-01$/);
+    });
+
+    it('should bring traceparent back on an error response', async () => {
+      const [server, client] = await createPair();
+      let received: any = null;
+      client.dataSubject.subscribe(data => { received = data; });
+      const callback = async () => {
+        throw new Error('handler failed');
+      };
+
+      await PacketHandler.handleNetPacket(request('rpc-t2', {[RPCHeader.RPCTraceParent]: traceParent}), server, callback);
+      await new Promise(r => setTimeout(r, 50));
+
+      expect(received.payload.error).toBeDefined();
+      expect(received.headers[RPCHeader.RPCTraceParent]).toMatch(/^00-0123456789abcdef0123456789abcdef-[0-9a-f]{16}-01$/);
+    });
+
+    it('should create a trace and bring it back when the request has no traceparent', async () => {
+      const [server, client] = await createPair();
+      let received: any = null;
+      client.dataSubject.subscribe(data => { received = data; });
+      const callback = async (packet: IRawNetPacket) => echo(packet);
+
+      await PacketHandler.handleNetPacket(request('rpc-t3'), server, callback);
+      await new Promise(r => setTimeout(r, 50));
+
+      expect(received.headers[RPCHeader.RPCTraceParent]).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+    });
+
+    it('should log the traceparent of a response that has no waiter', async () => {
+      const [server, _client] = await createPair();
+      const warnSpy = jest.spyOn(Runtime.frameLogger, 'warn').mockImplementation(() => {});
+
+      try {
+        await PacketHandler.handleNetPacket({
+          opcode: OPCode.Response,
+          headers: {[RPCHeader.RpcIdHeader]: '999', [RPCHeader.RPCTraceParent]: traceParent},
+          payload: {error: null, result: 42},
+        }, server);
+
+        // 响应包没有追踪上下文，日志里只能靠回包带回的 traceparent 关联到这次 RPC
+        expect(warnSpy).toHaveBeenCalledWith('connector', expect.objectContaining({
+          event: 'receive-response-without-response-waiter',
+          traceParent,
+        }));
+      } finally {
+        warnSpy.mockRestore();
+      }
     });
   });
 });
