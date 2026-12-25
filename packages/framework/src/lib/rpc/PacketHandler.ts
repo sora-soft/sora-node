@@ -26,8 +26,16 @@ export class PacketHandler {
         const traceParent = data.headers[RPCHeader.RPCTraceParent] as string | undefined;
         const traceState = data.headers[RPCHeader.RPCTraceState] as string | undefined;
 
-        const context = RpcServerTraceContext.create(traceParent, traceState);
-        await Trace.run(context, async () => {
+        // HTTP 入口层（如 HTTPListener）已为整个请求建立 trace 上下文时直接复用，保证中间件与
+        // RPC handler 的日志、响应头落在同一个服务端 span 上
+        const existingContext = connector.traceContext;
+        const context = existingContext ?? RpcServerTraceContext.create(
+          traceParent,
+          traceState,
+          PacketHandler.rpcSpanName('RPC Server', data.service, data.method)
+        );
+
+        const handle = async () => {
           if (!callback) {
             Runtime.frameLogger.warn('connector', {event: 'connector-response-not-enabled', session: connector.session});
             return;
@@ -89,7 +97,13 @@ export class PacketHandler {
             Runtime.frameLogger.error('connector', err, {event: 'event-handle-data', fromServiceId: fromId, error: Logger.errorMessage(err)});
             await connector.send(createErrorResPacket(err));
           }
-        });
+        };
+
+        if (existingContext) {
+          await handle();
+        } else {
+          await Trace.run(context, handle);
+        }
 
         break;
       }
@@ -97,9 +111,14 @@ export class PacketHandler {
         const traceParent = data.headers[RPCHeader.RPCTraceParent] as string | undefined;
         const traceState = data.headers[RPCHeader.RPCTraceState] as string | undefined;
 
-        const scope = RpcServerTraceContext.create(traceParent, traceState);
+        const existingContext = connector.traceContext;
+        const context = existingContext ?? RpcServerTraceContext.create(
+          traceParent,
+          traceState,
+          PacketHandler.rpcSpanName('RPC Server', data.service, data.method)
+        );
 
-        await Trace.run(scope, async () => {
+        const handle = async () => {
           if (!callback) {
             Runtime.frameLogger.warn('connector', {event: 'connector-response-not-enabled', session: connector.session});
             return;
@@ -111,7 +130,13 @@ export class PacketHandler {
           await callback(data, connector.session, connector).catch((err) => {
             Runtime.frameLogger.error('connector', err, {event: 'handle-notify-error', error: Logger.errorMessage(err)});
           });
-        });
+        };
+
+        if (existingContext) {
+          await handle();
+        } else {
+          await Trace.run(context, handle);
+        }
         break;
       }
       case OPCode.Response: {
@@ -141,5 +166,11 @@ export class PacketHandler {
         break;
       }
     }
+  }
+
+  private static rpcSpanName(prefix: string, service: unknown, method: unknown): string {
+    const serviceName = typeof service === 'string' && service ? service : 'unknown';
+    const methodName = typeof method === 'string' && method ? method : 'unknown';
+    return `${prefix} ${serviceName}/${methodName}`;
   }
 }

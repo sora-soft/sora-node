@@ -1,7 +1,7 @@
-import http from 'node:http';
+import http, {type IncomingMessage} from 'node:http';
 import util from 'node:util';
 
-import {type ExError, type ILabels, Listener, type ListenerCallback, ListenerState, Logger, Runtime, Time, Utility} from '@sora-soft/framework';
+import {type ExError, type ILabels, Listener, type ListenerCallback, ListenerState, Logger, RPCHeader, RpcServerTraceContext, Runtime, Time, Trace, Utility} from '@sora-soft/framework';
 import type Koa from 'koa';
 import typia from 'typia';
 import {v4 as uuid} from 'uuid';
@@ -28,9 +28,36 @@ class HTTPListener extends Listener {
     this.options_ = options;
 
     this.koa_ = koa;
-    this.httpServer_ = http.createServer(this.koa_.callback());
+    const handleRequest = this.koa_.callback();
+    // 在 Koa 中间件之前建立请求级 trace 上下文：CORS 拒绝、健康检查、OPTIONS、body 解析失败
+    // 等早退路径也能写入 traceId 日志，并统一在响应头回传 traceparent
+    this.httpServer_ = http.createServer((req, res) => {
+      const context = RpcServerTraceContext.create(
+        HTTPListener.headerValue(req.headers[RPCHeader.RPCTraceParent]),
+        HTTPListener.headerValue(req.headers[RPCHeader.RPCTraceState]),
+        HTTPListener.spanName(req)
+      );
+      res.setHeader(RPCHeader.RPCTraceParent, context.toRPCTraceParentHeader());
+      void Trace.run(context, async () => {
+        await handleRequest(req, res);
+      }).catch(Utility.null);
+    });
     this.usePort_ = 0;
     this.installKoa();
+  }
+
+  private static headerValue(value: string | string[] | undefined): string | undefined {
+    return Array.isArray(value) ? value[0] : value;
+  }
+
+  private static spanName(req: IncomingMessage): string {
+    const method = (req.method ?? 'GET').toUpperCase();
+    try {
+      const url = new URL(req.url ?? '/', 'http://http-listener.local');
+      return `HTTP ${method} ${url.pathname}`;
+    } catch {
+      return `HTTP ${method}`;
+    }
   }
 
   get metaData() {
@@ -58,6 +85,9 @@ class HTTPListener extends Listener {
       const session = requestSession || ctx.headers['sora-http-session'] as string || uuid();
 
       const connector = new HTTPConnector(ctx);
+      const currentTrace = Trace.current();
+      if (currentTrace instanceof RpcServerTraceContext)
+        connector.traceContext = currentTrace;
       this.newConnector(session, connector);
       await connector.handleCtx();
 

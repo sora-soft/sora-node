@@ -112,7 +112,7 @@ describe('ConsoleOutput', () => {
     output = new ConsoleOutput({});
     const traceId = '0123456789abcdef0123456789abcdef';
     const spanId = 'abcdef0123456789';
-    output.log({...makeLog(LogLevel.Info, '"hello world"'), trace: {traceId, spanId}});
+    output.log({...makeLog(LogLevel.Info, '"hello world"'), trace: {traceId, spanId, traceFlags: 1, spanDurationMs: 1}});
     await new Promise(r => setTimeout(r, 50));
     const outputStr = logSpy.mock.calls[0][0];
     expect(outputStr).toContain('test.ts:1,"hello world"');

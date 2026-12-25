@@ -2,6 +2,7 @@ import 'reflect-metadata';
 
 import {describe, expect, it} from '@jest/globals';
 
+import {Trace} from '../Trace.js';
 import {RpcServerTraceContext} from './RpcServerTraceContext.js';
 
 describe('RpcServerTraceContext', () => {
@@ -37,9 +38,27 @@ describe('RpcServerTraceContext', () => {
     expect(ctx.parentSpanId).toBeUndefined();
   });
 
-  it('should reject wrong version', () => {
-    const ctx = RpcServerTraceContext.create('01-0123456789abcdef0123456789abcdef-abcdef0123456789-01');
+  it('should accept higher version traceparent and ignore unknown fields', () => {
+    const ctx = RpcServerTraceContext.create('01-0123456789abcdef0123456789abcdef-abcdef0123456789-01-unknown-field');
+    expect(ctx.traceId).toBe('0123456789abcdef0123456789abcdef');
+    expect(ctx.parentSpanId).toBe('abcdef0123456789');
+    expect(ctx.flags).toBe(1);
+  });
+
+  it('should reject version ff', () => {
+    const ctx = RpcServerTraceContext.create('ff-0123456789abcdef0123456789abcdef-abcdef0123456789-01');
     expect(ctx.parentSpanId).toBeUndefined();
+  });
+
+  it('should create a root trace for missing or invalid traceparent even inside an ambient trace', () => {
+    const ambient = RpcServerTraceContext.create('00-0123456789abcdef0123456789abcdef-abcdef0123456789-01');
+    Trace.run(ambient, () => {
+      for (const header of [undefined, 'invalid-header']) {
+        const ctx = RpcServerTraceContext.create(header);
+        expect(ctx.traceId).not.toBe(ambient.traceId);
+        expect(ctx.parentSpanId).toBeUndefined();
+      }
+    });
   });
 
   it('should reject too-short traceId', () => {
@@ -62,11 +81,15 @@ describe('RpcServerTraceContext', () => {
     expect(ctx.parentSpanId).toBeUndefined();
   });
 
-  it('should parse flags from header', () => {
+  it('should parse flags from header and zero unknown bits', () => {
     const ctx0 = RpcServerTraceContext.create('00-0123456789abcdef0123456789abcdef-abcdef0123456789-00');
     expect(ctx0.flags).toBe(0);
 
     const ctx1 = RpcServerTraceContext.create('00-0123456789abcdef0123456789abcdef-abcdef0123456789-01');
     expect(ctx1.flags).toBe(1);
+
+    const ctxUnknownBits = RpcServerTraceContext.create('00-0123456789abcdef0123456789abcdef-abcdef0123456789-ff');
+    expect(ctxUnknownBits.flags).toBe(1);
+    expect(ctxUnknownBits.toRPCTraceParentHeader()).toMatch(/-01$/);
   });
 });

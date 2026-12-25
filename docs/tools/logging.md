@@ -64,12 +64,16 @@ this.logger_.category.info({ event: 'sync-completed', count: 100 });
 
 ## 与追踪关联
 
-日志是在追踪链路里写入的，`ILoggerData.trace` 就会带上当前的 `traceId` 和 `spanId`；不在追踪链路里写入的日志（启动、连接管理、定时器等）没有这个字段。
+日志是在追踪链路里写入的，`ILoggerData.trace` 就会带上当前 span 的追踪字段；不在追踪链路里写入的日志（启动、连接管理、定时器等）没有这个字段。
 
 | 字段 | 说明 |
 |------|------|
 | `trace.traceId` | 32 位十六进制。一条调用链跨多个服务都是同一个值，用它找全一次请求的全部日志 |
 | `trace.spanId` | 16 位十六进制。写入这条日志时所在的 span，用来区分链路里的各个段落 |
+| `trace.parentSpanId` | 16 位十六进制，上游 span id；root span 没有该字段 |
+| `trace.traceFlags` | W3C trace-flags 整数，当前仅最低位 sampled 有效（0/1） |
+| `trace.spanName` | 当前 span 名称（如 `HTTP POST /user/login`、`RPC Server user/login`） |
+| `trace.spanDurationMs` | 写日志时 span 已持续的毫秒数；span 已结束时为总耗时 |
 
 RPC 请求的处理过程（中间件、handler 以及它们 `await` 到的代码）都在服务端 span 里，这些日志天然带上 trace。定时任务 `doJobInterval` 的每次执行和命令 `Runtime.runCommand` 会各自开启一条 trace，入口自己的日志因此也能关联。
 
@@ -132,7 +136,7 @@ const fileOutput = new FileOutput({
 每行是一个 JSON 对象：
 
 ```json
-{"time":"2026-01-15T02:30:00.000Z","level":2,"identify":"rpc","category":"service.account","position":"Route.ts:137","pid":12345,"trace":{"traceId":"4bf92f3577b34da6a3ce929d0e0e4736","spanId":"00f067aa0ba902b7"},"content":{"event":"receive-rpc-request","method":"login"}}
+{"time":"2026-01-15T02:30:00.000Z","level":2,"identify":"rpc","category":"service.account","position":"Route.ts:137","pid":12345,"trace":{"traceId":"4bf92f3577b34da6a3ce929d0e0e4736","spanId":"00f067aa0ba902b7","parentSpanId":"b7ad6b7169203331","traceFlags":1,"spanName":"RPC Server user/login","spanDurationMs":12},"content":{"event":"receive-rpc-request","method":"login"}}
 ```
 
 | 字段 | 说明 |
@@ -141,7 +145,7 @@ const fileOutput = new FileOutput({
 | `level` | 日志级别，与 `LogLevel` 的枚举值一致 |
 | `identify` / `category` / `position` | 来源信息，与 `ConsoleOutput` 输出的对应列一致 |
 | `pid` | 进程 ID |
-| `trace` | `traceId` 和 `spanId`，不在追踪链路里时没有这个字段 |
+| `trace` | 当前 span 的追踪信息（`traceId`、`spanId`、`parentSpanId`、`traceFlags`、`spanName`、`spanDurationMs`），不在追踪链路里时没有这个字段 |
 | `error` | 错误的 `code`、`name`、`message`、`stack`、`args`，没有错误时没有这个字段 |
 | `content` | 结构化的日志内容，即传给 Logger 的原始内容 |
 

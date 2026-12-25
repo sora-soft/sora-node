@@ -157,7 +157,38 @@ describe('Logger', () => {
       Trace.run(trace, () => logger.info('cat', 'msg'));
 
       await output.waitForLogs(1);
-      expect(output.logs[0].trace).toEqual({traceId: trace.traceId, spanId: trace.spanId});
+      expect(output.logs[0].trace).toEqual({
+        traceId: trace.traceId,
+        spanId: trace.spanId,
+        traceFlags: 1,
+        spanDurationMs: expect.any(Number),
+      });
+    });
+
+    it('should include parentSpanId, span name and duration for a named child span', async () => {
+      output = new TestOutput({});
+      logger = new Logger({identify: 'test'});
+      logger.pipe(output);
+      const parent = new InnerTraceContext(undefined, undefined, undefined, undefined, {name: 'parent-span'});
+      let child: InnerTraceContext | undefined;
+
+      await Trace.run(parent, async () => {
+        child = InnerTraceContext.create('child-span');
+        await Trace.run(child, async () => {
+          logger.info('cat', 'msg');
+        });
+      });
+
+      await output.waitForLogs(1);
+      expect(output.logs[0].trace).toEqual({
+        traceId: parent.traceId,
+        spanId: child!.spanId,
+        parentSpanId: parent.spanId,
+        traceFlags: 1,
+        spanName: 'child-span',
+        spanDurationMs: expect.any(Number),
+      });
+      expect(output.logs[0].trace!.spanDurationMs).toBeGreaterThanOrEqual(0);
     });
 
     it('should carry the trace of the innermost span', async () => {

@@ -24,6 +24,13 @@ export enum TraceFlag {
   NotSampled = 0,
 }
 
+export interface ITraceContextOptions {
+  /** span 名称，写入日志用于标识当前 span */
+  name?: string;
+  /** 不继承当前 AsyncLocalStorage 中的 trace，强制创建 root trace */
+  root?: boolean;
+}
+
 class TraceIdGenerator {
   static generateTraceId(): string {
     let traceId = crypto.randomBytes(16).toString('hex');
@@ -47,6 +54,12 @@ class TraceIdGenerator {
 
 export class TraceState {
   private static readonly MaxKeyValuePairs = 32;
+  private static readonly MaxHeaderLength = 512;
+  private static readonly MaxLongEntryLength = 128;
+  private static readonly SimpleKeyPattern = /^[a-z][a-z0-9_\-*/]{0,255}$/;
+  private static readonly TenantKeyPattern = /^[a-z0-9][a-z0-9_\-*/]{0,240}$/;
+  private static readonly SystemKeyPattern = /^[a-z][a-z0-9_\-*/]{0,13}$/;
+  private static readonly ValuePattern = /^[\x21-\x2b\x2d-\x3c\x3e-\x7e]{1,256}$/;
 
   private states: Array<{ key: string; value: string }> = [];
 
@@ -54,6 +67,22 @@ export class TraceState {
     if (headerValue) {
       this.parse(headerValue);
     }
+  }
+
+  private static isValidKey(key: string): boolean {
+    if (TraceState.SimpleKeyPattern.test(key))
+      return true;
+    // W3C 多租户 key：tenant-id '@' system-id
+    const atIndex = key.indexOf('@');
+    if (atIndex === -1 || key.indexOf('@', atIndex + 1) !== -1)
+      return false;
+    const tenant = key.substring(0, atIndex);
+    const system = key.substring(atIndex + 1);
+    return TraceState.TenantKeyPattern.test(tenant) && TraceState.SystemKeyPattern.test(system);
+  }
+
+  private static isValidValue(value: string): boolean {
+    return TraceState.ValuePattern.test(value);
   }
 
   private parse(headerValue: string): void {
@@ -65,10 +94,29 @@ export class TraceState {
 
       const key = pair.substring(0, equalIndex).trim();
       const value = pair.substring(equalIndex + 1).trim();
+      if (!TraceState.isValidKey(key) || !TraceState.isValidValue(value))
+        continue;
+      // 每个 key 只允许一条；重复成员直接丢弃（保留先出现的一条）
+      if (this.states.some(s => s.key === key))
+        continue;
+      if (this.states.length >= TraceState.MaxKeyValuePairs)
+        break;
+      this.states.push({key, value});
+    }
+    this.truncate();
+  }
 
-      // 基本校验：简单的非空校验。严格的 W3C 校验对字符范围有要求，这里做轻量级处理
-      if (key && value && this.states.length < TraceState.MaxKeyValuePairs) {
-        this.states.push({key, value});
+  private truncate(): void {
+    while (this.states.length > TraceState.MaxKeyValuePairs) {
+      this.states.pop();
+    }
+    while (this.states.length > 0 && this.serialize().length > TraceState.MaxHeaderLength) {
+      // 优先移除超长成员（>128 字符），再从末尾截断，保持整条成员完整
+      const longIndex = this.states.findIndex(s => s.key.length + 1 + s.value.length > TraceState.MaxLongEntryLength);
+      if (longIndex !== -1) {
+        this.states.splice(longIndex, 1);
+      } else {
+        this.states.pop();
       }
     }
   }
@@ -83,13 +131,12 @@ export class TraceState {
   }
 
   set(key: string, value: string): void {
+    if (!TraceState.isValidKey(key) || !TraceState.isValidValue(value))
+      return;
+
     this.remove(key);
-
     this.states.unshift({key, value});
-
-    if (this.states.length > TraceState.MaxKeyValuePairs) {
-      this.states.pop();
-    }
+    this.truncate();
   }
 
   remove(key: string): void {
@@ -108,8 +155,8 @@ export abstract class TraceContext {
   static startChannel = diagnostics.channel(DiagnosticsChannel.TraceStartChannel);
   static endChannel = diagnostics.channel(DiagnosticsChannel.TraceEndChannel);
 
-  constructor(traceId?: string, parentSpanId?: string, flags?: number, traceState?: string) {
-    if (!parentSpanId) {
+  constructor(traceId?: string, parentSpanId?: string, flags?: number, traceState?: string, options?: ITraceContextOptions) {
+    if (!parentSpanId && !options?.root) {
       const parent = Trace.current();
       if (parent) {
         parentSpanId = parent.spanId;
@@ -124,14 +171,20 @@ export abstract class TraceContext {
     this.spanId_ = TraceIdGenerator.generateSpanId();
     this.parentSpanId_ = parentSpanId;
     this.traceState_ = new TraceState(traceState);
-    this.flags_ = flags ?? TraceFlag.Sampled;
+    // W3C 只定义 sampled 位，其余 flags 位在出站时必须为 0
+    this.flags_ = TraceContext.normalizeFlags(flags);
+    this.name_ = options?.name;
     this.startNanoTime_ = 0n;
     this.endNanoTime_ = 0n;
     this.attribute_ = new Map();
   }
 
+  private static normalizeFlags(flags?: number): TraceFlag {
+    return ((flags ?? TraceFlag.Sampled) & TraceFlag.Sampled) as TraceFlag;
+  }
+
   toRPCTraceParentHeader() {
-    return `00-${this.traceId}-${this.spanId}-${this.flags.toString(16).padStart(2, '0')}`;
+    return `00-${this.traceId}-${this.spanId}-${this.flags_.toString(16).padStart(2, '0')}`;
   }
 
   toRPCTraceStateHeader() {
@@ -210,11 +263,22 @@ export abstract class TraceContext {
   }
 
   set flags(value: TraceFlag) {
-    this.flags_ = value;
+    this.flags_ = TraceContext.normalizeFlags(value);
+  }
+
+  get name() {
+    return this.name_;
   }
 
   get finished() {
     return this.endNanoTime_ > 0n;
+  }
+
+  get durationMs() {
+    if (!this.startNanoTime_)
+      return 0;
+    const endNanoTime = this.endNanoTime_ || NanoTime.now();
+    return Math.max(0, Math.round(Number(endNanoTime - this.startNanoTime_) / 1_000_000));
   }
 
   get traceState() {
@@ -242,6 +306,7 @@ export abstract class TraceContext {
   private parentSpanId_?: string;
   private traceState_: TraceState;
   private flags_: TraceFlag;
+  private name_?: string;
   private startNanoTime_: bigint;
   private endNanoTime_: bigint;
   private error_?: ExError;

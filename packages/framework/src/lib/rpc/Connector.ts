@@ -15,6 +15,7 @@ import {Context} from '../context/Context.js';
 import type {Scope} from '../context/Scope.js';
 import {Logger} from '../logger/Logger.js';
 import {Runtime} from '../Runtime.js';
+import type {RpcServerTraceContext} from '../trace/context/RpcServerTraceContext.js';
 import {Codec} from './Codec.js';
 import {ConnectorError} from './ConnectorError.js';
 import type {Notify} from './packet/Notify.js';
@@ -22,6 +23,9 @@ import {RPCError} from './RPCError.js';
 
 @Context.scopeClass
 abstract class Connector {
+  // 入口层（如 HTTPListener）提前建立的请求级 trace 上下文；PacketHandler 复用它，避免同一请求产生两个服务端 span
+  traceContext?: RpcServerTraceContext;
+
   constructor(options: IConnectorOptions) {
     this.options_ = options;
     this.subManager_ = new SubscriptionManager();

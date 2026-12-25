@@ -91,6 +91,25 @@ describe('TraceContext', () => {
       const header = ctx.toRPCTraceParentHeader();
       expect(header).toMatch(/-00$/);
     });
+
+    it('should mask unknown trace-flags bits', () => {
+      const ctx = new TestTraceContext(undefined, undefined, 0xff);
+      expect(ctx.flags).toBe(1);
+      expect(ctx.toRPCTraceParentHeader()).toMatch(/-01$/);
+
+      ctx.flags = 0x0f as TraceFlag;
+      expect(ctx.flags).toBe(1);
+    });
+
+    it('should support root option that does not inherit the current trace', () => {
+      const parent = new TestTraceContext();
+      Trace.run(parent, () => {
+        const root = new TestTraceContext(undefined, undefined, undefined, undefined, {root: true, name: 'root-span'});
+        expect(root.traceId).not.toBe(parent.traceId);
+        expect(root.parentSpanId).toBeUndefined();
+        expect(root.name).toBe('root-span');
+      });
+    });
   });
 
   describe('tracestate', () => {
@@ -362,5 +381,38 @@ describe('TraceState', () => {
     const state = new TraceState('good=value,badpair,also=good');
     expect(state.get('good')).toBe('value');
     expect(state.get('also')).toBe('good');
+  });
+
+  it('should discard members with invalid keys/values and duplicate keys', () => {
+    const state = new TraceState('BadKey=value,vendor=va lue,vendor@sys=ok,dup=1,dup=2,ok=value');
+    expect(state.get('BadKey')).toBeUndefined();
+    expect(state.get('vendor')).toBeUndefined();
+    expect(state.get('vendor@sys')).toBe('ok');
+    expect(state.get('dup')).toBe('1');
+    expect(state.get('ok')).toBe('value');
+    expect(state.serialize()).toBe('vendor@sys=ok,dup=1,ok=value');
+  });
+
+  it('should truncate whole entries to at most 512 characters', () => {
+    const state = new TraceState();
+    for (let i = 0; i < 10; i++) {
+      state.set(`k${i}`, 'v'.repeat(80));
+    }
+    const serialized = state.serialize();
+    expect(serialized.length).toBeLessThanOrEqual(512);
+    for (const pair of serialized.split(',')) {
+      expect(pair).toMatch(/^k\d+=v+$/);
+    }
+  });
+
+  it('should remove long members before truncating shorter ones', () => {
+    const state = new TraceState();
+    state.set('long', 'v'.repeat(200));
+    for (let i = 0; i < 4; i++) {
+      state.set(`k${i}`, 'v'.repeat(80));
+    }
+    expect(state.get('long')).toBeUndefined();
+    expect(state.serialize().length).toBeLessThanOrEqual(512);
+    expect(state.get('k0')).toBeDefined();
   });
 });

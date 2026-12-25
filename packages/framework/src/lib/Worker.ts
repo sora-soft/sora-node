@@ -83,7 +83,7 @@ abstract class Worker {
 
       const startTime = Date.now();
       // 每次执行开启一个 trace，任务内（包括执行失败时）的日志都能按 traceId 关联
-      await Trace.run(InnerTraceContext.create(), async () => {
+      await Trace.run(InnerTraceContext.create(`Interval Job ${this.name}`, {root: true}), async () => {
         await this.doJob(executor).catch((err: Error) => {
           Runtime.frameLogger.category.error(err, {event: 'do-interval-job-error', error: Logger.errorMessage(err)});
           throw err;

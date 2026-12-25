@@ -109,7 +109,7 @@ export class RPCSender {
 
   @ErrorTracer.trace
   public async callRpc<ResponsePayload>(request: Request, timeout = 10 * 1000): Promise<IRawResPacket<ResponsePayload>> {
-    return Trace.run(RpcClientTraceContext.create(), async () => {
+    return Trace.run(RpcClientTraceContext.create(`RPC Client ${request.service}/${request.method}`), async () => {
       const wait = this.resWaiter_.wait(timeout);
       request.setHeader(RPCHeader.RpcIdHeader, wait.id.toString());
       const workerScope = Context.find(WorkerScope);
@@ -121,7 +121,9 @@ export class RPCSender {
       const traceScope = Trace.current();
       if (traceScope) {
         request.setHeader(RPCHeader.RPCTraceParent, traceScope.toRPCTraceParentHeader());
-        request.setHeader(RPCHeader.RPCTraceState, traceScope.toRPCTraceStateHeader());
+        const traceState = traceScope.toRPCTraceStateHeader();
+        if (traceState)
+          request.setHeader(RPCHeader.RPCTraceState, traceState);
       }
 
       await this.connector.send(request.toPacket());

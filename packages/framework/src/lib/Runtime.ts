@@ -191,7 +191,7 @@ class Runtime {
 
   // 命令是一次独立的执行入口，为它开启一个 trace，命令执行过程中的日志都能按 traceId 关联
   static async runCommand(worker: Worker, ...args: unknown[]) {
-    return Trace.run(InnerTraceContext.create(), () => worker.runCommand(...args));
+    return Trace.run(InnerTraceContext.create(`Command ${worker.name}`, {root: true}), () => worker.runCommand(...args));
   }
 
   static async uninstallWorker(id: string, reason: string) {

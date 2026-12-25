@@ -16,6 +16,14 @@ export interface ILoggerOptions {
 export interface ILoggerTrace {
   traceId: string;
   spanId: string;
+  /** 上游 span id（root span 没有该字段） */
+  parentSpanId?: string;
+  /** W3C trace-flags，当前仅最低位 sampled 有效 */
+  traceFlags: number;
+  /** 当前 span 名称 */
+  spanName?: string;
+  /** 写日志时 span 已持续毫秒数；span 已结束时为总耗时 */
+  spanDurationMs: number;
 }
 
 export interface ILoggerData {
@@ -187,7 +195,14 @@ class Logger {
         stack: Logger.getStack(),
         position,
         raw: content,
-        trace: trace ? {traceId: trace.traceId, spanId: trace.spanId} : undefined,
+        trace: trace ? {
+          traceId: trace.traceId,
+          spanId: trace.spanId,
+          ...(trace.parentSpanId ? {parentSpanId: trace.parentSpanId} : {}),
+          traceFlags: trace.flags,
+          ...(trace.name ? {spanName: trace.name} : {}),
+          spanDurationMs: trace.durationMs,
+        } : undefined,
       });
     }
   }
