@@ -13,20 +13,11 @@
     "typescript": "~5.9.3",
     "ts-patch": "^3.3.0"
   },
-  "pnpm": {
-    "packageExtensions": {
-      "@oclif/errors": {
-        "dependencies": {
-          "chalk": "^4"
-        }
-      }
-    },
-    "onlyBuiltDependencies": []
-  },
   "dependencies": {
     "typia": "^12.0.2"
   },
   "scripts": {
-    "prepare": "ts-patch install"
+    "prepare": "ts-patch install",
+    "release": "pnpm -r build && changeset publish"
   }
 }
