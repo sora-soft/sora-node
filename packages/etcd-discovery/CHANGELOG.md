@@ -1,5 +1,13 @@
 # @sora-soft/etcd-discovery
 
+## 2.2.7
+
+### Patch Changes
+
+- Updated dependencies [86a30bf]
+  - @sora-soft/framework@2.4.0
+  - @sora-soft/etcd-component@2.2.6
+
 ## 2.2.6
 
 ### Patch Changes

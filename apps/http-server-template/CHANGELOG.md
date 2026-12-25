@@ -1,5 +1,14 @@
 # @sora-soft/http-server-template
 
+## 1.2.7
+
+### Patch Changes
+
+- Updated dependencies [86a30bf]
+  - @sora-soft/framework@2.4.0
+  - @sora-soft/http-support@2.4.0
+  - @sora-soft/ram-discovery@2.2.4
+
 ## 1.2.6
 
 ### Patch Changes

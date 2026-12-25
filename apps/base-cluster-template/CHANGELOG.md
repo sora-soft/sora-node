@@ -1,5 +1,16 @@
 # @sora-soft/base-cluster-template
 
+## 1.2.9
+
+### Patch Changes
+
+- Updated dependencies [86a30bf]
+  - @sora-soft/framework@2.4.0
+  - @sora-soft/http-support@2.4.0
+  - @sora-soft/database-component@2.2.4
+  - @sora-soft/etcd-component@2.2.6
+  - @sora-soft/etcd-discovery@2.2.7
+
 ## 1.2.8
 
 ### Patch Changes

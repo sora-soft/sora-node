@@ -1,5 +1,12 @@
 # @sora-soft/database-component
 
+## 2.2.4
+
+### Patch Changes
+
+- Updated dependencies [86a30bf]
+  - @sora-soft/framework@2.4.0
+
 ## 2.2.3
 
 ### Patch Changes
